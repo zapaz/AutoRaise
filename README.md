@@ -1,7 +1,18 @@
 **AutoRaise**
 
-When you hover a window it will be raised to the front (with a delay of your choosing) and gets the focus. There is also an option to warp
-the mouse to the center of the activated window when using the cmd-tab or cmd-grave (backtick) key combination.
+**This fork reads no keyboard input**
+
+This is a privacy-hardened fork of [sbmpost/AutoRaise](https://github.com/sbmpost/AutoRaise) by sbmpost (GPL-3.0). Hover-to-focus and hover-to-raise are unchanged, including mouse-position polling. Every keyboard event tap and every read of keyboard or modifier state has been removed. Config and command-line flags cannot turn that back on.
+
+Dropped:
+
+- Command-Tab and Command-` (backtick) detection. Upstream used a listen-only `CGEventTap` on key-down and modifier-flag changes so the pointer could warp to the window you switched to. That warp no longer runs.
+- `disableKey` and `invertDisableKey` (hold Control or Option to pause). If a config file or command line still passes them, they are ignored and a message is printed. The previous default, holding Control to pause, is gone.
+- Modifier polling via `CGEventCreateKeyboardEvent` and `CGEventGetFlags`.
+
+Cursor warp when an application becomes active is still available with `-altTaskSwitcher`. That path follows application-activation notifications and the mouse position. It does not read the keyboard.
+
+When you hover a window it will be raised to the front (with a delay of your choosing) and gets the focus.
 See also [on stackoverflow](https://stackoverflow.com/questions/98310/focus-follows-mouse-plus-auto-raise-on-mac-os-x)
 
 AutoRaise works on windows. Panes drawn inside a single window, such as tmux or iTerm splits, are not windows as far as
@@ -40,9 +51,7 @@ and use the following commands:
 
 **Advanced compilation options**
 
-  * ALTERNATIVE_TASK_SWITCHER: The warp feature works accurately with the default OSX task switcher. Enable the alternative
-  task switcher flag if you use an alternative task switcher and are willing to accept that in some cases you may encounter
-  an unexpected mouse warp.
+  * ALTERNATIVE_TASK_SWITCHER: Defaults `-altTaskSwitcher` to true, so the pointer warps when an application is activated. Command-Tab detection has been removed, because it required a keyboard event tap. With this flag, some activations can still warp the pointer unexpectedly.
 
   * OLD_ACTIVATION_METHOD: Enable this flag if one of your applications is not raising properly. This can happen if the
   application uses a non native graphic technology like GTK or SDL. It could also be a [wine](https://www.winehq.org) application.
@@ -69,7 +78,7 @@ can only be stopped via "Activity Monitor" or the AppleScript provided near the 
 
 **Command line usage:**
 
-    ./AutoRaise -pollMillis 50 -delay 1 -warpX 0.5 -warpY 0.1 -scale 2.5 -warpOnlyAcrossScreens false -altTaskSwitcher false -requireMouseStop false -requireMultipleScreens false -requireScreenChange false -ignoreSpaceChanged false -ignoreApps "App1,App2" -ignoreTitles "^window$" -stayFocusedBundleIds "Id1,Id2" -disableKey control -mouseDelta 0.1
+    ./AutoRaise -pollMillis 50 -delay 1 -warpX 0.5 -warpY 0.1 -scale 2.5 -warpOnlyAcrossScreens false -altTaskSwitcher false -requireMouseStop false -requireMultipleScreens false -requireScreenChange false -ignoreSpaceChanged false -ignoreApps "App1,App2" -ignoreTitles "^window$" -stayFocusedBundleIds "Id1,Id2" -mouseDelta 0.1
 
 *Note*: focusDelay is only supported when compiled with the "EXPERIMENTAL_FOCUS_FIRST" flag.
 
@@ -88,7 +97,7 @@ can only be stopped via "Activity Monitor" or the AppleScript provided near the 
   - warpOnlyAcrossScreens: Only warp the mouse if the activated window is on a different screen than the mouse.
     The default is false.
 
-  - altTaskSwitcher: Set to true if you use 3rd party tools to switch between applications (other than standard command-tab).
+  - altTaskSwitcher: Set to true to warp the pointer when an application is activated. This follows activation notifications and does not read the keyboard. Command-Tab and Command-` detection has been removed, so leaving this false disables warping.
 
   - requireMouseStop: Require the mouse to stop moving before raise/focus. The default is true.
 
@@ -99,7 +108,7 @@ can only be stopped via "Activity Monitor" or the AppleScript provided near the 
 
   - ignoreSpaceChanged: Do not immediately raise/focus after a space change. The default is false.
 
-  - invertDisableKey: Makes the disable AutoRaise key behave in the opposite way. The default is false.
+  - invertDisableKey: Ignored. This build does not read the keyboard.
 
   - invertIgnoreApps: Turns the ignoreApps parameter into an includeApps parameter. The default is false.
 
@@ -109,7 +118,7 @@ can only be stopped via "Activity Monitor" or the AppleScript provided near the 
 
   - stayFocusedBundleIds: Comma separated list of app bundle identifiers that shouldn't lose focus even when hovering the mouse over another window.
 
-  - disableKey: Set to control, option or disabled. This will temporarily disable AutoRaise while holding the specified key. The default is control.
+  - disableKey: Ignored. This build does not read the keyboard. Holding a modifier no longer pauses AutoRaise.
 
   - mouseDelta: Requires the mouse to move a certain distance. 0.0 = most sensitive whereas higher values decrease sensitivity.
 
@@ -131,12 +140,10 @@ AutoRaise can read these parameters from a configuration file. To make this happ
     requireMultipleScreens=false
     requireScreenChange=false
     ignoreSpaceChanged=false
-    invertDisableKey=false
     invertIgnoreApps=false
     ignoreApps="IntelliJ IDEA,WebStorm"
     ignoreTitles="\\s\\| Microsoft Teams,^window$,..."
     stayFocusedBundleIds="com.apple.SecurityAgent,..."
-    disableKey="control"
     mouseDelta=0.1
 
 **AutoRaise.app usage:**
@@ -146,7 +153,7 @@ AutoRaise can read these parameters from a configuration file. To make this happ
     c) either stop AutoRaise via "Activity Monitor" or read on:
 
 To toggle AutoRaise on/off with a keyboard shortcut, paste the AppleScript below into an automator service workflow. Then
-bind the created service to a keyboard shortcut via System Preferences|Keyboard|Shortcuts. This also works for AutoRaise.app
+bind the created service to a keyboard shortcut via System Preferences|Keyboard|Shortcuts. macOS handles that shortcut; AutoRaise does not see the keystroke. This also works for AutoRaise.app
 in which case "/Applications/AutoRaise" should be replaced with "/Applications/AutoRaise.app"
 
 Applescript:
@@ -184,7 +191,7 @@ like so:
 
 The output should look something like this:
 
-    v5.8 by sbmpost(c) 2026, usage:
+    v5.8 by sbmpost(c) 2026, no keyboard input, usage:
 
     AutoRaise
       -pollMillis <20, 30, 40, 50, ...>
@@ -197,23 +204,21 @@ The output should look something like this:
       -requireMultipleScreens <true|false>
       -requireScreenChange <true|false>
       -ignoreSpaceChanged <true|false>
-      -invertDisableKey <true|false>
       -invertIgnoreApps <true|false>
       -ignoreApps "<App1,App2, ...>"
       -ignoreTitles "<Regex1, Regex2, ...>"
       -stayFocusedBundleIds "<Id1,Id2, ...>"
-      -disableKey <control|option|disabled>
       -mouseDelta <0.1>
       -verbose <true|false>
+      -disableKey (ignored: this build does not read the keyboard)
+      -invertDisableKey (ignored: this build does not read the keyboard)
 
     Started with:
       * pollMillis: 50ms
       * delay: 0ms
       * focusDelay: disabled
       * ignoreSpaceChanged: false
-      * invertDisableKey: false
       * invertIgnoreApps: false
-      * disableKey: control
       * verbose: true
 
     Compiled with:
@@ -222,7 +227,6 @@ The output should look something like this:
 
     2026-02-01 14:25:56.192 AutoRaise[44780:1615626] AXIsProcessTrusted: YES
     2026-02-01 14:25:56.216 AutoRaise[44780:1615626] System cursor scale: 1.000000
-    2026-02-01 14:25:56.234 AutoRaise[44780:1615626] Got run loop source: YES
     2026-02-01 14:25:56.284 AutoRaise[44780:1615626] Mouse window: AutoRaise — AutoRaise -verbose 1
     2026-02-01 14:25:56.285 AutoRaise[44780:1615626] Focused window: AutoRaise — AutoRaise -verbose 1
     2026-02-01 14:25:56.287 AutoRaise[44780:1615626] Desktop origin (-1920.000000, -360.000000)
