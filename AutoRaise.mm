@@ -16,6 +16,11 @@
  * You should have received a copy of the GNU General Public License along
  * with this program; if not, write to the Free Software Foundation, Inc.,
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Modified 2026-12-11: all keyboard and modifier-state reads removed
+ * (event tap, Command-Tab / Command-` warp detection, disableKey).
+ * Hover-to-focus and hover-to-raise are unchanged.
+ * Original author: sbmpost.
  */
 
 // g++ -O2 -Wall -fobjc-arc -D"NS_FORMAT_ARGUMENT(A)=" -o AutoRaise AutoRaise.mm \
@@ -25,7 +30,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <Foundation/Foundation.h>
 #include <AppKit/AppKit.h>
-#include <Carbon/Carbon.h>
+#include <Carbon/Carbon.h> // process activation only (GetProcessForPID); no key codes
 #include <libproc.h>
 #include <sys/sysctl.h>
 
@@ -65,7 +70,6 @@ static CGPoint oldCorrectedPoint = {0, 0};
 
 #define SCALE_DELAY_MS 400 // The moment the mouse scaling should start, feel free to modify.
 #define SCALE_DURATION_MS (SCALE_DELAY_MS+600) // Mouse scale duration, feel free to modify.
-#define TASK_SWITCHER_MODIFIER_KEY kCGEventFlagMaskCommand // kCGEventFlagMaskControl, ...
 
 #ifdef FOCUS_FIRST
 #define kCPSUserGenerated 0x200
@@ -99,9 +103,7 @@ static AXUIElementRef _lastFocusedWindow = NULL;
 static AXObserverRef axObserver = NULL;
 static uint64_t lastDestroyedMouseWindow_id = kCGNullWindowID;
 
-static CFMachPortRef eventTap = NULL;
 static char pathBuffer[PROC_PIDPATHINFO_MAXSIZE];
-static bool activated_by_task_switcher = false;
 static AXUIElementRef _accessibility_object = AXUIElementCreateSystemWide();
 static AXUIElementRef _previousFinderWindow = NULL;
 static AXUIElementRef _dock_app = NULL;
@@ -150,7 +152,6 @@ static bool requireMouseStop = true;
 static bool requireMultipleScreens = false;
 static bool requireScreenChange = false;
 static bool ignoreSpaceChanged = false;
-static bool invertDisableKey = false;
 static bool invertIgnoreApps = false;
 static bool spaceHasChanged = false;
 static bool appWasActivated = false;
@@ -163,12 +164,10 @@ static float warpY = 0.5;
 static float oldScale = 1;
 static float cursorScale = 2;
 static float mouseDelta = 0;
-static int ignoreTimes = 0;
 static int raiseTimes = 0;
 static int delayTicks = 0;
 static int delayCount = 0;
 static int pollMillis = 0;
-static int disableKey = 0;
 
 //----------------------------------------yabai focus only methods------------------------------------------
 
@@ -509,7 +508,7 @@ AXUIElementRef get_mousewindow(CGPoint point) {
         if (verbose) { NSLog(@"Copy element: illegal argument"); }
         _window = fallback(point);
     } else if (error == kAXErrorNoValue) {
-        // fallback, happens sometimes when switching to another app (with cmd-tab)
+        // fallback, happens sometimes while switching to another application
         if (verbose) { NSLog(@"Copy element: no value"); }
         _window = fallback(point);
     } else if (error == kAXErrorAttributeUnsupported) {
@@ -768,7 +767,9 @@ static MDWorkspaceWatcher * workspaceWatcher = NULL;
             selector: @selector(spaceChanged:)
             name: NSWorkspaceActiveSpaceDidChangeNotification
             object: nil];
-        if (warpMouse) {
+        // Application-activation warp is only the -altTaskSwitcher path.
+        // Command-Tab / Command-` detection needed a keyboard event tap and is gone.
+        if (warpMouse && altTaskSwitcher) {
             [center
                 addObserver: self
                 selector: @selector(appActivated:)
@@ -944,7 +945,8 @@ NSMutableDictionary *parameters = [[NSMutableDictionary alloc] init];
     if ([parameters[kPollMillis] intValue] < 20) { parameters[kPollMillis] = @"50"; }
     if ([parameters[kMouseDelta] floatValue] < 0) { parameters[kMouseDelta] = @"0"; }
     if ([parameters[kScale] floatValue] < 1) { parameters[kScale] = @"2.0"; }
-    if (!parameters[kDisableKey]) { parameters[kDisableKey] = @"control"; }
+    // disableKey used to default to control. It is ignored: this build does not
+    // read modifier state, so do not invent a default that would require it.
     warpMouse =
         parameters[kWarpX] && [parameters[kWarpX] floatValue] >= 0 && [parameters[kWarpX] floatValue] <= 1 &&
         parameters[kWarpY] && [parameters[kWarpY] floatValue] >= 0 && [parameters[kWarpY] floatValue] <= 1;
@@ -1040,9 +1042,11 @@ void spaceChanged() {
 
 bool appActivated() {
     if (verbose) { NSLog(@"App activated"); }
+    // Command-Tab and Command-` detection read the keyboard. Without that tap,
+    // warping runs only for -altTaskSwitcher (application-activation notifications).
     if (!altTaskSwitcher) {
-        if (!activated_by_task_switcher) { return false; }
-        activated_by_task_switcher = false;
+        if (verbose) { NSLog(@"Ignoring app activated"); }
+        return false;
     }
     appWasActivated = true;
 
@@ -1074,40 +1078,34 @@ bool appActivated() {
         } else { _activatedWindow = _previousFinderWindow; }
     }
 
-    if (altTaskSwitcher) {
-        CGEventRef _event = CGEventCreate(NULL);
-        CGPoint mousePoint = CGEventGetLocation(_event);
-        if (_event) { CFRelease(_event); }
+    CGEventRef _event = CGEventCreate(NULL);
+    CGPoint mousePoint = CGEventGetLocation(_event);
+    if (_event) { CFRelease(_event); }
 
-        bool ignoreActivated = false;
-        // TODO: is the uncorrected mousePoint good enough?
-        AXUIElementRef _mouseWindow = get_mousewindow(mousePoint);
-        if (_mouseWindow) {
-            if (!activated_by_task_switcher) {
-                pid_t mouseWindow_pid;
-                // Checking for mouse movement reduces the problem of the mouse being warped
-                // when changing spaces and simultaneously moving the mouse to another screen
-                ignoreActivated = fabs(mousePoint.x-oldPoint.x) > 0;
-                ignoreActivated = ignoreActivated || fabs(mousePoint.y-oldPoint.y) > 0;
-                // Check if the mouse is already hovering above the frontmost app. If
-                // for example we only change spaces, we don't want the mouse to warp
-                ignoreActivated = ignoreActivated || (AXUIElementGetPid(_mouseWindow,
-                    &mouseWindow_pid) == kAXErrorSuccess && mouseWindow_pid == frontmost_pid);
-            }
-            CFRelease(_mouseWindow);
-        } else { // dock or top menu
-            // Comment the line below if clicking the dock icons should also
-            // warp the mouse. Note this may introduce some unexpected warps
-            ignoreActivated = true;
-        }
+    bool ignoreActivated = false;
+    // TODO: is the uncorrected mousePoint good enough?
+    AXUIElementRef _mouseWindow = get_mousewindow(mousePoint);
+    if (_mouseWindow) {
+        pid_t mouseWindow_pid;
+        // Checking for mouse movement reduces the problem of the mouse being warped
+        // when changing spaces and simultaneously moving the mouse to another screen
+        ignoreActivated = fabs(mousePoint.x-oldPoint.x) > 0;
+        ignoreActivated = ignoreActivated || fabs(mousePoint.y-oldPoint.y) > 0;
+        // Check if the mouse is already hovering above the frontmost app. If
+        // for example we only change spaces, we don't want the mouse to warp
+        ignoreActivated = ignoreActivated || (AXUIElementGetPid(_mouseWindow,
+            &mouseWindow_pid) == kAXErrorSuccess && mouseWindow_pid == frontmost_pid);
+        CFRelease(_mouseWindow);
+    } else { // dock or top menu
+        // Comment the line below if clicking the dock icons should also
+        // warp the mouse. Note this may introduce some unexpected warps
+        ignoreActivated = true;
+    }
 
-        activated_by_task_switcher = false; // used in the previous code block
-
-        if (ignoreActivated) {
-            if (verbose) { NSLog(@"Ignoring app activated"); }
-            if (!finder_app && _activatedWindow) { CFRelease(_activatedWindow); }
-            return false;
-        }
+    if (ignoreActivated) {
+        if (verbose) { NSLog(@"Ignoring app activated"); }
+        if (!finder_app && _activatedWindow) { CFRelease(_activatedWindow); }
+        return false;
     }
 
     // The caller enlarges the cursor. That still happens when there was no window to
@@ -1225,10 +1223,7 @@ void onTick() {
         }
     }
 
-    if (ignoreTimes) {
-        ignoreTimes--;
-        return;
-    } else if (appWasActivated) {
+    if (appWasActivated) {
         appWasActivated = false;
         return;
     } else if (spaceHasChanged) {
@@ -1257,14 +1252,6 @@ void onTick() {
             CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight) ||
             dock_active() || mc_active() ||
             (requireMultipleScreens && NSScreen.screens.count < 2);
-
-        if (!abort && disableKey) {
-            CGEventRef _keyDownEvent = CGEventCreateKeyboardEvent(NULL, 0, true);
-            CGEventFlags flags = CGEventGetFlags(_keyDownEvent);
-            if (_keyDownEvent) { CFRelease(_keyDownEvent); }
-            abort = (flags & disableKey) == disableKey;
-            abort = abort != invertDisableKey;
-        }
 
         NSRunningApplication *frontmostApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
         abort = abort || [stayFocusedBundleIds containsObject: frontmostApp.bundleIdentifier];
@@ -1476,40 +1463,6 @@ void onTick() {
     }
 }
 
-CGEventRef eventTapHandler(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *userInfo) {
-    CGEventFlags flags = CGEventGetFlags(event);
-    bool commandPressed = (flags & TASK_SWITCHER_MODIFIER_KEY) == TASK_SWITCHER_MODIFIER_KEY;
-
-    static bool commandTabPressed = false;
-    if (!commandPressed && commandTabPressed) {
-        commandTabPressed = false;
-        activated_by_task_switcher = true;
-        ignoreTimes = 3;
-    }
-
-    static bool commandGravePressed = false;
-    if (!commandPressed && commandGravePressed) {
-        commandGravePressed = false;
-        activated_by_task_switcher = true;
-        ignoreTimes = 3;
-        [workspaceWatcher onAppActivated];
-    }
-
-    if (type == kCGEventKeyDown) {
-        CGKeyCode keycode = (CGKeyCode) CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-        if (keycode == kVK_Tab) {
-            commandTabPressed = commandTabPressed || commandPressed;
-        } else if (warpMouse && keycode == kVK_ANSI_Grave) {
-            commandGravePressed = commandGravePressed || commandPressed;
-        }
-    } else if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        if (verbose) { NSLog(@"Got event tap disabled event, re-enabling..."); }
-        CGEventTapEnable(eventTap, true);
-    }
-
-    return event;
-}
-
 int main(int argc, const char * argv[]) {
     @autoreleasepool {
         ConfigClass * config = [[ConfigClass alloc] init];
@@ -1530,9 +1483,8 @@ int main(int argc, const char * argv[]) {
         warpOnlyAcrossScreens = [parameters[kWarpOnlyAcrossScreens] boolValue];
         ignoreSpaceChanged = [parameters[kIgnoreSpaceChanged] boolValue];
         invertIgnoreApps   = [parameters[kInvertIgnoreApps] boolValue];
-        invertDisableKey   = [parameters[kInvertDisableKey] boolValue];
 
-        printf("\nv%s by sbmpost(c) 2026, usage:\n\nAutoRaise\n", AUTORAISE_VERSION);
+        printf("\nv%s by sbmpost(c) 2026, no keyboard input, usage:\n\nAutoRaise\n", AUTORAISE_VERSION);
         printf("  -pollMillis <20, 30, 40, 50, ...>\n");
         printf("  -delay <0=no-raise, 1=no-delay, 2=%dms, 3=%dms, ...>\n", pollMillis, pollMillis*2);
 #ifdef FOCUS_FIRST
@@ -1545,14 +1497,14 @@ int main(int argc, const char * argv[]) {
         printf("  -requireMultipleScreens <true|false>\n");
         printf("  -requireScreenChange <true|false>\n");
         printf("  -ignoreSpaceChanged <true|false>\n");
-        printf("  -invertDisableKey <true|false>\n");
         printf("  -invertIgnoreApps <true|false>\n");
         printf("  -ignoreApps \"<App1,App2,...>\"\n");
         printf("  -ignoreTitles \"<Regex1,Regex2,...>\"\n");
         printf("  -stayFocusedBundleIds \"<Id1,Id2,...>\"\n");
-        printf("  -disableKey <control|option|disabled>\n");
         printf("  -mouseDelta <0.1>\n");
-        printf("  -verbose <true|false>\n\n");
+        printf("  -verbose <true|false>\n");
+        printf("  -disableKey (ignored: this build does not read the keyboard)\n");
+        printf("  -invertDisableKey (ignored: this build does not read the keyboard)\n\n");
 
         printf("Started with:\n");
         printf("  * pollMillis: %dms\n", pollMillis);
@@ -1576,13 +1528,16 @@ int main(int argc, const char * argv[]) {
             printf("  * warpX: %.1f, warpY: %.1f, scale: %.1f\n", warpX, warpY, cursorScale);
             printf("  * altTaskSwitcher: %s\n", altTaskSwitcher ? "true" : "false");
             printf("  * warpOnlyAcrossScreens: %s\n", warpOnlyAcrossScreens ? "true" : "false");
+            if (!altTaskSwitcher) {
+                printf("  * warp: Command-Tab and Command-` detection was removed; "
+                    "pass -altTaskSwitcher true to warp on application activation\n");
+            }
         }
 
         printf("  * requireMouseStop: %s\n", requireMouseStop ? "true" : "false");
         printf("  * requireMultipleScreens: %s\n", requireMultipleScreens ? "true" : "false");
         printf("  * requireScreenChange: %s\n", requireScreenChange ? "true" : "false");
         printf("  * ignoreSpaceChanged: %s\n", ignoreSpaceChanged ? "true" : "false");
-        printf("  * invertDisableKey: %s\n", invertDisableKey ? "true" : "false");
         printf("  * invertIgnoreApps: %s\n", invertIgnoreApps ? "true" : "false");
 
         NSMutableArray * ignoreA;
@@ -1619,13 +1574,12 @@ int main(int argc, const char * argv[]) {
         }
         stayFocusedBundleIds = [stayFocused copy];
 
-        if ([parameters[kDisableKey] isEqualToString: @"control"]) {
-            printf("  * disableKey: control\n");
-            disableKey = kCGEventFlagMaskControl;
-        } else if ([parameters[kDisableKey] isEqualToString: @"option"]) {
-            printf("  * disableKey: option\n");
-            disableKey = kCGEventFlagMaskAlternate;
-        } else { printf("  * disableKey: disabled\n"); }
+        if (parameters[kDisableKey]) {
+            printf("  * disableKey: ignored (this build does not read the keyboard)\n");
+        }
+        if (parameters[kInvertDisableKey]) {
+            printf("  * invertDisableKey: ignored (this build does not read the keyboard)\n");
+        }
 
         if (mouseDelta) { printf("  * mouseDelta: %.1f\n", mouseDelta); }
 
@@ -1651,25 +1605,7 @@ int main(int argc, const char * argv[]) {
         CGSGetCursorScale(CGSMainConnectionID(), &oldScale);
         if (verbose) { NSLog(@"System cursor scale: %f", oldScale); }
 
-        CFRunLoopSourceRef runLoopSource = NULL;
-        eventTap = CGEventTapCreate(
-            kCGSessionEventTap,
-            kCGHeadInsertEventTap,
-            kCGEventTapOptionListenOnly,
-            CGEventMaskBit(kCGEventKeyDown) |
-            CGEventMaskBit(kCGEventFlagsChanged),
-            eventTapHandler,
-            NULL
-        );
-        if (eventTap) {
-            runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0);
-            if (runLoopSource) {
-                CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
-                CGEventTapEnable(eventTap, true);
-            }
-        }
-        if (verbose) { NSLog(@"Got run loop source: %s", runLoopSource ? "YES" : "NO"); }
-
+        // No CGEventTap. This build does not read keyboard or modifier state.
         workspaceWatcher = [[MDWorkspaceWatcher alloc] init];
 #ifdef FOCUS_FIRST
         if (altTaskSwitcher || raiseDelayCount || delayCount) {
