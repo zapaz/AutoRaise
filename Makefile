@@ -1,7 +1,7 @@
 SKYLIGHT_AVAILABLE := $(shell test -d /System/Library/PrivateFrameworks/SkyLight.framework && echo 1 || echo 0)
 override CXXFLAGS += -O2 -Wall -fobjc-arc -D"NS_FORMAT_ARGUMENT(A)=" -D"SKYLIGHT_AVAILABLE=$(SKYLIGHT_AVAILABLE)"
 
-.PHONY: all clean install build run debug update
+.PHONY: all clean install build run debug update icon
 
 all: AutoRaise AutoRaise.app
 
@@ -33,3 +33,8 @@ debug: build
 	./AutoRaise -focusDelay 1 -verbose 1
 
 update: build install
+
+# Rebuild AutoRaise.icns from the PNG set (macOS only, needs iconutil).
+# The PNGs are rendered from icon/AutoRaise.svg.
+icon:
+	iconutil -c icns icon/AppIcon.iconset -o AutoRaise.icns
