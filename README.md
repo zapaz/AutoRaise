@@ -2,13 +2,19 @@
 
 **This fork reads no keyboard input**
 
-This is a privacy-hardened fork of [sbmpost/AutoRaise](https://github.com/sbmpost/AutoRaise) by sbmpost (GPL-3.0). Hover-to-focus and hover-to-raise are unchanged, including mouse-position polling. Every keyboard event tap and every read of keyboard or modifier state has been removed. Config and command-line flags cannot turn that back on.
+This is a privacy-hardened fork of [sbmpost/AutoRaise](https://github.com/sbmpost/AutoRaise) by sbmpost (GPL-3.0). Hover-to-focus and hover-to-raise still work from mouse-position polling. Every keyboard event tap and every read of keyboard or modifier state has been removed. Config and command-line flags cannot turn that back on.
 
 Dropped:
 
 - Command-Tab and Command-` (backtick) detection. Upstream used a listen-only `CGEventTap` on key-down and modifier-flag changes so the pointer could warp to the window you switched to. That warp no longer runs.
 - `disableKey` and `invertDisableKey` (hold Control or Option to pause). If a config file or command line still passes them, they are ignored and a message is printed. The previous default, holding Control to pause, is gone.
 - Modifier polling via `CGEventCreateKeyboardEvent` and `CGEventGetFlags`.
+
+Behaviour that changes as a result:
+
+- **No pause after Command-Tab.** Upstream skipped three polls (150 ms by default) after you released Command. Without that pause, moving the mouse right after a switch can raise the window under the pointer and undo the switch.
+- **`invertDisableKey=true` no longer limits AutoRaise to when a key is held.** It used to act only while you held the modifier. It now acts all the time, and the notice is only printed to the terminal, so you will not see it when running AutoRaise.app.
+- **`-altTaskSwitcher true` does not warp on every Command-Tab.** Upstream always warped after Command-Tab, unless the pointer was over the Dock or menu bar. This build cannot tell Command-Tab from any other activation, so it also skips the warp when the mouse is moving or is already over a window of the activated application.
 
 Cursor warp when an application becomes active is still available with `-altTaskSwitcher`. That path follows application-activation notifications and the mouse position. It does not read the keyboard.
 
@@ -21,29 +27,29 @@ macOS is concerned and cannot be focused separately.
 **Two repositories**
 
 The repository you are currently looking at holds AutoRaise itself: the part that does the raising and focusing with all the command
-line options. The menu bar app with its preferences window is a separate project, [AutoRaise-UI](https://github.com/sbmpost/AutoRaise-UI).
+line options. The menu bar app with its preferences window is a separate upstream project, [AutoRaise-UI](https://github.com/sbmpost/AutoRaise-UI).
 So things that are about the interface go there and anything about the raising and focusing belongs here.
+The upstream menu bar app bundles the upstream AutoRaise, which does read the keyboard. This fork does not provide a menu bar app.
 
 **Quick start**
 
-1. Download the [latest release](https://github.com/sbmpost/AutoRaise/releases/latest)
+1. Download the [latest release of this fork](https://github.com/zapaz/AutoRaise/releases/latest). It holds the command line version, for Apple Silicon only.
+   On an Intel Mac, or to get AutoRaise.app, compile it yourself (see below).
 2. In Finder, double click the downloaded file to unpack.
-3. Locate the unpacked folder and double click AutoRaise.dmg
-4. Single click AutoRaise under "Locations" in Finder.
-5. Drag AutoRaise.app into the Applications folder.
-6. Open AutoRaise from Applications. The first time, the preferences window opens.
-7. Click "Grant…" in the preferences window to give permissions to AutoRaise in System Settings/Accessibility.
-8. Enable AutoRaise with the switch at the top of the preferences window.
+3. Start AutoRaise from a terminal, in the unpacked folder: `./AutoRaise`
+4. Give permissions when asked, in System Settings/Accessibility, then start AutoRaise again.
 
-Afterwards a left click on the balloon icon in the menu bar opens the preferences, and a right click enables/disables AutoRaise.
+The binary is not notarized by Apple. If macOS refuses to open it, allow it in System Settings/Privacy & Security, or compile it yourself.
 
-*Important*: When you enable Accessibility in System Settings, if you see an older AutoRaise item with balloon icon in the
-Accessibility pane, first remove it **completely** (clicking the minus). Then click "Grant…" in the preferences window again.
+*Important*: Do not use the [upstream releases](https://github.com/sbmpost/AutoRaise/releases) if you want a version that does not read the keyboard.
+
+*Important*: When you enable Accessibility in System Settings, if you see an older AutoRaise item in the
+Accessibility pane, first remove it **completely** (clicking the minus). Then start AutoRaise again.
 The item should re-appear so that you can properly enable Accessibility.
 
 **Compiling AutoRaise**
 
-To compile AutoRaise yourself, download the master branch from [here](https://github.com/sbmpost/AutoRaise/archive/refs/heads/master.zip)
+To compile AutoRaise yourself, download the master branch from [here](https://github.com/zapaz/AutoRaise/archive/refs/heads/master.zip)
 and use the following commands:
 
     unzip -d ~ ~/Downloads/AutoRaise-master.zip
@@ -78,7 +84,7 @@ can only be stopped via "Activity Monitor" or the AppleScript provided near the 
 
 **Command line usage:**
 
-    ./AutoRaise -pollMillis 50 -delay 1 -warpX 0.5 -warpY 0.1 -scale 2.5 -warpOnlyAcrossScreens false -altTaskSwitcher false -requireMouseStop false -requireMultipleScreens false -requireScreenChange false -ignoreSpaceChanged false -ignoreApps "App1,App2" -ignoreTitles "^window$" -stayFocusedBundleIds "Id1,Id2" -mouseDelta 0.1
+    ./AutoRaise -pollMillis 50 -delay 1 -warpX 0.5 -warpY 0.1 -scale 2.5 -warpOnlyAcrossScreens false -altTaskSwitcher true -requireMouseStop false -requireMultipleScreens false -requireScreenChange false -ignoreSpaceChanged false -ignoreApps "App1,App2" -ignoreTitles "^window$" -stayFocusedBundleIds "Id1,Id2" -mouseDelta 0.1
 
 *Note*: focusDelay is only supported when compiled with the "EXPERIMENTAL_FOCUS_FIRST" flag.
 
@@ -97,7 +103,7 @@ can only be stopped via "Activity Monitor" or the AppleScript provided near the 
   - warpOnlyAcrossScreens: Only warp the mouse if the activated window is on a different screen than the mouse.
     The default is false.
 
-  - altTaskSwitcher: Set to true to warp the pointer when an application is activated. This follows activation notifications and does not read the keyboard. Command-Tab and Command-` detection has been removed, so leaving this false disables warping.
+  - altTaskSwitcher: Set to true to warp the pointer when an application is activated. This follows activation notifications and does not read the keyboard. Command-Tab and Command-` detection has been removed, so leaving this false disables warping. The warp is skipped when the mouse is moving or is already over a window of the activated application.
 
   - requireMouseStop: Require the mouse to stop moving before raise/focus. The default is true.
 
@@ -108,7 +114,7 @@ can only be stopped via "Activity Monitor" or the AppleScript provided near the 
 
   - ignoreSpaceChanged: Do not immediately raise/focus after a space change. The default is false.
 
-  - invertDisableKey: Ignored. This build does not read the keyboard.
+  - invertDisableKey: Ignored. This build does not read the keyboard. AutoRaise acts all the time, not only while a modifier is held.
 
   - invertIgnoreApps: Turns the ignoreApps parameter into an includeApps parameter. The default is false.
 
@@ -135,7 +141,7 @@ AutoRaise can read these parameters from a configuration file. To make this happ
     warpY=0.1
     scale=2.5
     warpOnlyAcrossScreens=false
-    altTaskSwitcher=false
+    altTaskSwitcher=true
     requireMouseStop=true
     requireMultipleScreens=false
     requireScreenChange=false
@@ -233,6 +239,4 @@ The output should look something like this:
     ...
     ...
 
-*Note*: Dimentium created a homebrew formula for this tool which can be found here:
-
-https://github.com/Dimentium/homebrew-autoraise
+*Note*: Dimentium created a [homebrew formula](https://github.com/Dimentium/homebrew-autoraise) for the upstream tool. It does not install this fork.
