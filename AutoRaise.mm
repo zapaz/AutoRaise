@@ -19,7 +19,8 @@
  *
  * Modified 2026-12-11: all keyboard and modifier-state reads removed
  * (event tap, Command-Tab / Command-` warp detection, disableKey).
- * Hover-to-focus and hover-to-raise are unchanged.
+ * Hover-to-focus and hover-to-raise no longer pause on a modifier key or
+ * after Command-Tab; see README.md.
  * Original author: sbmpost.
  */
 
@@ -30,7 +31,6 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <Foundation/Foundation.h>
 #include <AppKit/AppKit.h>
-#include <Carbon/Carbon.h> // process activation only (GetProcessForPID); no key codes
 #include <libproc.h>
 #include <sys/sysctl.h>
 
@@ -1042,12 +1042,6 @@ void spaceChanged() {
 
 bool appActivated() {
     if (verbose) { NSLog(@"App activated"); }
-    // Command-Tab and Command-` detection read the keyboard. Without that tap,
-    // warping runs only for -altTaskSwitcher (application-activation notifications).
-    if (!altTaskSwitcher) {
-        if (verbose) { NSLog(@"Ignoring app activated"); }
-        return false;
-    }
     appWasActivated = true;
 
     NSRunningApplication *frontmostApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
@@ -1115,9 +1109,6 @@ bool appActivated() {
     if (_activatedWindow) {
         bool sameScreen = false;
         if (warpOnlyAcrossScreens) {
-            CGEventRef _event = CGEventCreate(NULL);
-            CGPoint mousePoint = CGEventGetLocation(_event);
-            if (_event) { CFRelease(_event); }
             sameScreen = findScreen(mousePoint) == findScreenByWindow(_activatedWindow);
         }
 
